@@ -181,7 +181,7 @@ npm 渠道重跑[方式一](#install-npm)的命令（pnpm 会拉取最新发布�
 - **渲染安全**：浮窗全部走 React 文本节点（自动转义），任务内容不会被当作 HTML 执行
 - **参数过滤**：工具入参经 schema（enum + `additionalProperties: false`）与运行时校验双层过滤，只落白名单字段
 - **无 eval 产物**：构建管线内置 [`scripts/disable-eval.mjs`](scripts/disable-eval.mjs)，移除内联 Schemastery 字符串回调的动态执行点（本插件不使用该机制），产物中无任何 `new Function` / `eval`
-- **Mimosa 密封深度扫描**（0.8.0）：0 发现、0 依赖风险（静态分析；覆盖状态 `partial` / `inconclusive`，调用图部分为动态派发或超出分析规模，跨文件可达性可能不完整，见扫描报告）
+- **Mimosa 密封深度扫描**（0.8.0）：0 发现、0 依赖风险（静态分析；覆盖状态 `partial` / `inconclusive`，调用图部分为动态派发或超出分析规模，跨文件可达性可能不完整；完整报告不随仓库分发，以 scanId 与封印哈希为准）
   - scanId：`scan-2026-11-18T07-46-42.300Z-4894d9616ad5`
   - 封印：`sha256:5c9e0de5b69c3677b78cb6d3cbf0e4c40f0d69e5fae2e9133c36be38e7f73b31`
 
@@ -205,10 +205,21 @@ dsh **0.2.1-rc.2 起**会在启动时检查插件的兼容性声明：优先读 
 
 dsh 内置 `minimumReleaseAge` 供应链策略：刚发布的版本要经过数天冷却期才会被"裸包名"解析安装（防供应链投毒），冷却期内会装到上一个"足够老"的版本，而插件页卡片显示的仍是 registry 最新版号。急着安装 / 升级请带版本号：
 
-- 插件页：粘贴 `@shuxidemosheng/dsh-todolist@<版本号>`（如 `@shuxidemosheng/dsh-todolist@0.7.5`）
+- 插件页：粘贴 `@shuxidemosheng/dsh-todolist@<版本号>`（如 `@shuxidemosheng/dsh-todolist@0.8.1`）
 - CLI：`dsh plugin --profile <profile名> add @shuxidemosheng/dsh-todolist@<版本号>`
 
 装完后**完全重启客户端**生效；可在 `~/.dsh/profiles/<profile>/node_modules/@shuxidemosheng/dsh-todolist/package.json` 里核对 `"version"`。
+
+**以前装的是旧包名 `dsh-tool-todo-plus`（0.7.5 及更早），怎么升级？**
+
+0.8.0 起包名改为 scoped 的 `@shuxidemosheng/dsh-todolist`（防 npm 抢注；中间的 unscoped `dsh-todolist` 从未发布过，不存在残留版本）。先移除旧包再装新包（桌面端把命令换成[方式一](#install-npm)里的对应形式）：
+
+```bash
+dsh plugin --profile <profile名> remove dsh-tool-todo-plus
+dsh plugin --profile <profile名> add @shuxidemosheng/dsh-todolist
+```
+
+两包短暂并存也能工作（工具名被旧包占用时新包会优雅让位），但功能完全重复，建议移除旧包。**会话数据不受影响**：工具名（`todo_write_plus`）、投影 key（`todos`）、事件类型（`todo/write`）与 `stateVersion` 都没变，旧日志照常读取。唯一可能需要重做的是插件 entry id 的变化（`tool-todo-plus` → `todolist`）：如果之前对旧插件做过按 id 的禁用/配置调整，装新包后需要重新设置一次。
 
 **面板停在某一步「进行中」不动，但任务其实已经做完了？**
 
