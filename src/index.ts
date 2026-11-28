@@ -62,17 +62,17 @@ function resolveConfig(config: Config | undefined): { allowParallelInProgress: b
   const unknown = Object.keys(config).filter(key => key !== 'allowParallelInProgress' && key !== 'toolName')
   if (unknown.length > 0) {
     throw new Error(
-      `dsh-todolist config has unknown key(s) ${unknown.join(', ')}`
+      `@shuxidemosheng/dsh-todolist config has unknown key(s) ${unknown.join(', ')}`
       + ' — config is { allowParallelInProgress?, toolName? }',
     )
   }
   const allow = config.allowParallelInProgress
   if (allow !== undefined && typeof allow !== 'boolean') {
-    throw new Error('dsh-todolist config: `allowParallelInProgress` must be a boolean when present')
+    throw new Error('@shuxidemosheng/dsh-todolist config: `allowParallelInProgress` must be a boolean when present')
   }
   const toolName = config.toolName
   if (toolName !== undefined && (typeof toolName !== 'string' || toolName.trim() === '')) {
-    throw new Error('dsh-todolist config: `toolName` must be a non-empty string when present')
+    throw new Error('@shuxidemosheng/dsh-todolist config: `toolName` must be a non-empty string when present')
   }
   return { allowParallelInProgress: allow ?? false, toolName: toolName?.trim() ?? 'todo_write' }
 }
@@ -233,7 +233,7 @@ export function apply(ctx: Context, config: Config | undefined): void {
   // 激活失败都会让会话创建失败，所以输家必须优雅退出而不是抛错。
   if (ctx.tools.get(toolName) !== undefined) {
     ctx.logger.warn(
-      `dsh-todolist: tool "${toolName}" is already registered by another plugin`
+      `@shuxidemosheng/dsh-todolist: tool "${toolName}" is already registered by another plugin`
       + ' — standing by (set `toolName` in this bundle row\'s config to coexist)',
     )
     return
@@ -284,7 +284,7 @@ export function apply(ctx: Context, config: Config | undefined): void {
     })
   } catch (error) {
     ctx.logger.error(
-      'dsh-todolist: failed to register the `todos` session projection'
+      '@shuxidemosheng/dsh-todolist: failed to register the `todos` session projection'
       + ` — ${error instanceof Error ? error.message : String(error)};`
       + ' the floating panel will fall back to the projection definition already registered',
     )
@@ -400,7 +400,7 @@ export function apply(ctx: Context, config: Config | undefined): void {
     ctx.tools.register(todoTool)
   } catch (error) {
     ctx.logger.error(
-      `dsh-todolist: failed to register tool "${toolName}"`
+      `@shuxidemosheng/dsh-todolist: failed to register tool "${toolName}"`
       + ` — ${error instanceof Error ? error.message : String(error)}`,
     )
   }
