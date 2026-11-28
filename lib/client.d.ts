@@ -47,7 +47,7 @@ interface ClientCtx {
             getSnapshot(): any;
             subscribe(listener: () => void): () => void;
         };
-        refreshProjections(sessionId: string | number): Promise<unknown> | unknown;
+        refreshProjections(sessionId: string | number): Promise<unknown>;
     };
 }
 /**

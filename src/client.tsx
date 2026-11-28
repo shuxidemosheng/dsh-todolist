@@ -47,7 +47,9 @@ interface ClientCtx {
   /** 可选：全局 sessions 服务。老版本宿主可能没有，缺失时子代理区块静默关闭。 */
   sessions?: {
     list: { getSnapshot(): any; subscribe(listener: () => void): () => void }
-    refreshProjections(sessionId: string | number): Promise<unknown> | unknown
+    // 宿主契约（ISessions.refreshProjections）返回 Promise<void>：声明成 Promise
+    // 才能接 rejection（void | unknown 的宽类型连 .catch 都调不了）。
+    refreshProjections(sessionId: string | number): Promise<unknown>
   }
 }
 
@@ -67,7 +69,7 @@ const ANCHOR_ID = 'dsh-todo-plus-anchor'
 interface SubagentView {
   /** 子会话 id，作为 React key 与刷新投影的句柄。 */
   id: string
-  /** 展示名：优先 title，其次 label/name，最后回退短 id。 */
+  /** 展示名：优先子会话 title，其次 catalog label，最后回退完整 id。 */
   label: string
   /** 是否正在运行：子会话的 subagentTiming.active 存在即视为本轮未结束。 */
   running: boolean
@@ -84,13 +86,13 @@ let activeSessionId: string | number | undefined
 // sessions 服务是否可用（老版本宿主可能没有该服务）：不可用则整块功能静默关闭。
 let sessionsService: {
   list: { getSnapshot(): any; subscribe(listener: () => void): () => void }
-  refreshProjections(sessionId: string | number): Promise<unknown> | unknown
+  refreshProjections(sessionId: string | number): Promise<unknown>
 } | null = null
 
 /**
  * 把宿主投影派生为展示视图。
  *
- * subagentCatalog 给出父会话的直接子代理列表（id / mode / label / name）；
+ * subagentCatalog 给出父会话的直接子代理列表（id / mode / label）；
  * 每个子会话的投影值里 subagentTiming.active 表示当前回合尚未 turn/end，
  * settledMs 是已结束回合的累计耗时。external 模式没有本地 session，
  * 只能显示名称，running=false、duration=0。
@@ -98,11 +100,18 @@ let sessionsService: {
 function deriveSubagents(snapshot: any, sessionId: string | number | undefined): readonly SubagentView[] {
   if (!snapshot || sessionId === undefined) return []
   const values = snapshot?.projectionsBySession?.[String(sessionId)]?.values
-  const catalog: readonly any[] = values?.subagentCatalog ?? []
-  if (catalog.length === 0) return []
+  const rawCatalog = values?.subagentCatalog
+  // 非数组（意外形状）规范化为空，而不是让下面的 map throw 进 refresh 的 catch、
+  // 陈旧列表滞留（红线：能规范化的绝不拒绝）。
+  const catalog: readonly any[] = Array.isArray(rawCatalog) ? rawCatalog : []
   const now = Date.now()
-  return catalog.map((entry: any): SubagentView => {
-    const id = String(entry?.id ?? '')
+  const byId = new Map<string, SubagentView>()
+  for (const entry of catalog) {
+    const rawId = entry?.id
+    // 缺 id 的条目没有刷新投影的句柄，React key 也会退化成空串：直接丢弃；
+    // 同 id 重复（宿主 catalog 理论唯一，防御性处理）保末。
+    if (rawId === undefined || rawId === null || rawId === '') continue
+    const id = String(rawId)
     const child = snapshot?.projectionsBySession?.[id]?.values
     const timing = child?.subagentTiming
     const active = timing?.active
@@ -112,15 +121,16 @@ function deriveSubagents(snapshot: any, sessionId: string | number | undefined):
     const durationMs = running
       ? settled + Math.max(0, now - Number(active.since))
       : settled
+    // 展示名优先级：子会话 title → catalog label → 完整 id。宿主的
+    // SubagentCatalogEntry 只有 label 没有 name，官方 lineage 的回退是完整 id。
     const label = (typeof child?.title === 'string' && child.title !== '')
       ? child.title
       : (typeof entry?.label === 'string' && entry.label !== '')
         ? entry.label
-        : (typeof entry?.name === 'string' && entry.name !== '')
-          ? entry.name
-          : id.slice(0, 8)
-    return { id, label, running, durationMs, mode: String(entry?.mode ?? 'unknown') }
-  })
+        : id
+    byId.set(id, { id, label, running, durationMs, mode: String(entry?.mode ?? 'unknown') })
+  }
+  return [...byId.values()]
 }
 
 function setSubagents(next: readonly SubagentView[]): void {
@@ -135,15 +145,36 @@ function setSubagents(next: readonly SubagentView[]): void {
   emit()
 }
 
-/** 格式化时长：秒级精度足够，超过 1 小时显示 h:mm。 */
+/**
+ * 用 sessions.list 的当前快照重新派生子代理条目（纯读，失败保持上一帧）。
+ * apply 的订阅/秒级 tick 与 TodoBridge 的会话边界 effect 都调它：边界 effect 里
+ * 必须在设置 activeSessionId 后立即派生一次——refreshProjections 对已 ready 的
+ * 投影 early-return 且不发任何通知，二次进入同一会话不会触发 sessions.list 发射，
+ * 只等订阅回调的话子代理行会一直空白到下一个无关事件。
+ */
+function refreshSubagents(): void {
+  if (sessionsService === null) return
+  try { setSubagents(deriveSubagents(sessionsService.list.getSnapshot(), activeSessionId)) }
+  catch { /* 投影形状与预期不符时保持上一帧，不打断清单 */ }
+}
+
+/**
+ * 格式化时长：分档递减精度，文案对齐官方 ui-subagent 的 zh locale
+ * （`{seconds}秒` / `{minutes}分{ss}秒` / `{hours}小时{mm}分{ss}秒` / `{days}天`·`{days}天{hours}小时`）。
+ * 旧版 "1:05"（无单位无秒）不达意；官方天以上的月份/年分档对子代理条目不现实，省略。
+ */
 function formatDuration(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000))
-  const hours = Math.floor(total / 3600)
-  const minutes = Math.floor((total % 3600) / 60)
-  const seconds = total % 60
-  if (hours > 0) return `${hours}:${String(minutes).padStart(2, '0')}`
-  if (minutes > 0) return `${minutes}m${String(seconds).padStart(2, '0')}s`
-  return `${seconds}s`
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000))
+  const seconds = totalSeconds % 60
+  const totalMinutes = Math.floor(totalSeconds / 60)
+  const minutes = totalMinutes % 60
+  const totalHours = Math.floor(totalMinutes / 60)
+  const days = Math.floor(totalHours / 24)
+  const hours = totalHours % 24
+  if (days > 0) return hours === 0 ? `${days}天` : `${days}天${hours}小时`
+  if (totalHours > 0) return `${totalHours}小时${String(minutes).padStart(2, '0')}分${String(seconds).padStart(2, '0')}秒`
+  if (totalMinutes > 0) return `${totalMinutes}分${String(seconds).padStart(2, '0')}秒`
+  return `${seconds}秒`
 }
 
 // —— 模块级共享状态：清单 + 面板开关 + 形态 + 会话视图在位标记 ——
@@ -163,6 +194,9 @@ let listStale = false
 // 当前动作（A）：模型此刻正在执行的工具（"pwsh · 运行测试"）或泛化执行指示
 // （"执行中…"），两次清单写入之间由聊天 store 实时驱动；空闲为空串。
 let currentAction = ''
+// 子代理区块展开态：放在模块 store 而不是 TodoCard 的 useState——TodoCard 不随
+// 会话切换卸载，组件 state 会让展开状态跨会话残留；resetSessionScope 里一并复位。
+let subagentsExpanded = false
 // 面板位置（自由模式）：null = 默认锚定（对话列右缘 + 顶部 68px）。用户拖动后
 // 写入 {x,y} 并持久化 localStorage（仅坐标数字，无个人数据），重进会话/重启保持。
 const POS_STORAGE_KEY = 'dsh-todo-plus.panelPos'
@@ -238,16 +272,16 @@ function setTodos(next: readonly TodoItem[] | null | undefined, opts?: { autoOpe
 /** 换会话：清空保留标记与残留清单，避免上一个会话的清单串显到新会话。 */
 function resetSessionScope(): void {
   listStale = false
-  if (todos.length > 0) {
-    todos = []
-    emit()
-  }
-  // 子代理条目同样按会话隔离，避免上一会话的子代理串显到新会话
+  const hadTodos = todos.length > 0
+  if (hadTodos) todos = []
+  // 子代理条目同样按会话隔离，避免上一会话的子代理串显到新会话；展开态一并复位
+  const hadSubagents = subagents.length > 0 || subagentsExpanded
   activeSessionId = undefined
-  if (subagents.length > 0) {
-    subagents = []
-    emit()
-  }
+  // 引用置换同样要有守卫：本来就为空时换新 [] 会让 getSnapshot 在无 emit 的情况下
+  // 返回新引用（成对更新纪律：赋值要么与 emit 成对，要么干脆不发生）
+  if (subagents.length > 0) subagents = []
+  subagentsExpanded = false
+  if (hadTodos || hadSubagents) emit()
 }
 
 function setPanelOpen(open: boolean): void {
@@ -259,6 +293,12 @@ function setPanelOpen(open: boolean): void {
 function setCollapsed(next: boolean): void {
   if (collapsed === next) return
   collapsed = next
+  emit()
+}
+
+function setSubagentsExpanded(next: boolean): void {
+  if (subagentsExpanded === next) return
+  subagentsExpanded = next
   emit()
 }
 
@@ -381,10 +421,18 @@ function TodoBridge(props: {
     boundaryAt.current = performance.now()
     resetSessionScope()
     activeSessionId = props.sessionId
+    // 立即用当前快照派生一次（refreshSubagents 是纯读）：快照里已有 catalog 的
+    // 二次进入场景不等 refreshProjections 的回程就能显示。
+    refreshSubagents()
     // 子代理目录投影默认可能未激活：与官方 dsh-client-ui-subagent 的
     // prepareCatalog 同样显式刷新一次，之后由 sessions.list 订阅跟随增量。
     if (props.sessionId !== undefined && sessionsService !== null) {
-      try { void sessionsService.refreshProjections(props.sessionId) } catch { /* 投影刷新失败不影响清单主体 */ }
+      try {
+        // rejection 也要接住：只 void 不 .catch 的话，意外 reject 会变成
+        // unhandled rejection（官方 ui-subagent 同样显式 .catch）
+        sessionsService.refreshProjections(props.sessionId)
+          .catch(() => { /* 投影刷新失败不影响清单主体 */ })
+      } catch { /* 投影刷新失败不影响清单主体 */ }
     }
   }, [props.sessionId])
   useEffect(() => {
@@ -439,7 +487,8 @@ function TodoCard(props: { panelPos: { x: number; y: number } }): ReactElement {
   const action = useSyncExternalStore(subscribe, () => currentAction, () => currentAction)
   // 子代理条目：必须配对订阅——读到 store 却不订阅是历史上三次 bug 的根因。
   const subs = useSyncExternalStore(subscribe, () => subagents, () => subagents)
-  const [subagentsExpanded, setSubagentsExpanded] = useState(false)
+  // 展开态同样在模块 store 里（跨会话复位由 resetSessionScope 负责），需配对订阅
+  const subagentsExpandedNow = useSyncExternalStore(subscribe, () => subagentsExpanded, () => subagentsExpanded)
   const completed = items.filter(t => t.status === 'completed').length
   const inProgress = items.filter(t => t.status === 'in_progress').length
 
@@ -480,7 +529,7 @@ function TodoCard(props: { panelPos: { x: number; y: number } }): ReactElement {
     <div style={{ marginTop: actionLine ? 6 : 0, fontSize: 11 }}>
       <button
         type="button"
-        onClick={() => setSubagentsExpanded(!subagentsExpanded)}
+        onClick={() => setSubagentsExpanded(!subagentsExpandedNow)}
         title="展开/收起子代理状态"
         aria-label="展开或收起子代理状态"
         style={{
@@ -488,13 +537,13 @@ function TodoCard(props: { panelPos: { x: number; y: number } }): ReactElement {
           padding: 0, background: 'transparent', border: 'none', color: 'inherit',
           fontSize: 11, cursor: 'pointer', opacity: 0.7, textAlign: 'left',
         }}>
-        <span aria-hidden>{subagentsExpanded ? '▾' : '▸'}</span>
+        <span aria-hidden>{subagentsExpandedNow ? '▾' : '▸'}</span>
         <span>子代理</span>
         <span style={{ opacity: 0.85 }}>
           {runningSubs > 0 ? `${runningSubs} 运行中` : `${subs.length} 个`}
         </span>
       </button>
-      {subagentsExpanded && (
+      {subagentsExpandedNow && (
         <div style={{ display: 'grid', gap: 4, marginTop: 5, paddingLeft: 4 }}>
           {subs.map(s => (
             <div key={s.id} style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }} title={`${s.mode} · ${s.id}`}>
@@ -731,6 +780,11 @@ function ensureOverlayRoot(): void {
   overlayMounted = true
 }
 
+// apply 重入守卫：宿主可能对同一模块实例多次调用 apply（禁用后重新启用等），
+// 不设防的话 sessions 订阅与秒级 interval 会翻倍（双浮窗 + 双 tick）。
+// 跨热刷新的旧实例残留与 overlay root 的既有问题同类，这里不额外处理。
+let subagentBridgeApplied = false
+
 /**
  * 客户端半插件入口。由客户端模块系统在物化时调用（懒 CJS 工厂）。
  * 只导出命名成员（apply/inject），绝不加 export default——
@@ -742,18 +796,29 @@ export function apply(ctx: ClientCtx): void {
 
   // 子代理状态：订阅全局 sessions.list 投影快照（不依赖槽位透传新 props）。
   // 服务缺失或抛错时静默关闭该区块，清单主体完全不受影响。
-  sessionsService = ctx.sessions ?? null
-  if (sessionsService !== null) {
-    const refresh = (): void => {
-      try { setSubagents(deriveSubagents(sessionsService!.list.getSnapshot(), activeSessionId)) }
-      catch { /* 投影形状与预期不符时保持上一帧，不打断清单 */ }
+  if (!subagentBridgeApplied) {
+    subagentBridgeApplied = true
+    // cordis 4 的服务隔离语义：未在 inject 声明的服务属性访问一律 throw（而不是
+    // 返回 undefined），所以裸写 `ctx.sessions ?? null` 的"缺服务"分支实际不可达，
+    // throw 会沿 apply 冒泡让整条 entry 激活失败、面板一起死。也不能把 sessions
+    // 加进 export const inject——老宿主没有该服务时插件会永久 pending，同样整块
+    // 失效。这里 catch 住得到 null，走下面的静默降级路径。
+    try { sessionsService = ctx.sessions ?? null } catch { sessionsService = null }
+    if (sessionsService !== null) {
+      let subscribed = false
+      try {
+        sessionsService.list.subscribe(refreshSubagents)
+        subscribed = true
+      } catch { sessionsService = null }
+      // 只有订阅成功才挂初始派生与秒级 tick：订阅失败置 null 后 interval 不再挂上
+      if (subscribed) {
+        refreshSubagents()
+        // 运行中条目的时长要每秒跳动：重新派生一次即可，变化才 emit。
+        window.setInterval(() => {
+          if (subagents.some(s => s.running)) refreshSubagents()
+        }, 1000)
+      }
     }
-    try { sessionsService.list.subscribe(refresh) } catch { sessionsService = null }
-    refresh()
-    // 运行中条目的时长要每秒跳动：重新派生一次即可，变化才 emit。
-    window.setInterval(() => {
-      if (subagents.some(s => s.running)) refresh()
-    }, 1000)
   }
 
   // 数据桥：dock 槽位（有 useProjection）订阅投影，喂给模块级 store
