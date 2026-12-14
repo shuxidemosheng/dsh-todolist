@@ -16,18 +16,11 @@
  *   conversation.session.header.actions 槽位
  *     └─ TodoHeaderAction 按钮：开关浮动卡片（面板关闭后的手动入口）
  *
- * 构建约束：产物是懒 CJS 工厂（平台模块表解析 react/react-dom），两者必须
+ * 构建约束：产物是懒 CJS 工厂（平台模块表解析 react / react-dom/client），两者必须
  * external；其余一律 inline styles，避免任何平台表之外的模块请求。
  *
  * @module dsh-todolist/client
  */
-import type { ReactNode } from 'react';
-declare module 'react-dom' {
-    function createRoot(container: Element | DocumentFragment): {
-        render(node: ReactNode): void;
-        unmount(): void;
-    };
-}
 interface ClientCtx {
     slots: {
         inject(slot: string, register: () => void): void;

@@ -16,7 +16,7 @@
  *   conversation.session.header.actions 槽位
  *     └─ TodoHeaderAction 按钮：开关浮动卡片（面板关闭后的手动入口）
  *
- * 构建约束：产物是懒 CJS 工厂（平台模块表解析 react/react-dom），两者必须
+ * 构建约束：产物是懒 CJS 工厂（平台模块表解析 react / react-dom/client），两者必须
  * external；其余一律 inline styles，避免任何平台表之外的模块请求。
  *
  * @module dsh-todolist/client
@@ -24,18 +24,11 @@
 
 import { useSyncExternalStore, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactElement, ReactNode, PointerEvent as ReactPointerEvent, MouseEvent as ReactMouseEvent } from 'react'
-import { createRoot } from 'react-dom'
+// React 18 起 createRoot 只由 'react-dom/client' 子路径导出，'react-dom' 主入口
+// 不再提供。平台模块表（@deepseek-ai/dsh-client-ui-react 的 provides）同时注册了
+// 这两个 module id，且该包 immediately 加载，因此这里必须走子路径。
+import { createRoot } from 'react-dom/client'
 import type { TodoItem } from './types.js'
-
-// @types/react-dom 只在 'react-dom/client' 子路径声明 createRoot，而平台模块表
-// 只提供 'react-dom' 主入口（运行时主入口确实导出 createRoot）。声明合并让主
-// 入口导入通过类型检查；运行时代码不变。
-declare module 'react-dom' {
-  export function createRoot(container: Element | DocumentFragment): {
-    render(node: ReactNode): void
-    unmount(): void
-  }
-}
 
 // —— 客户端 ctx 的最小本地类型 ——
 interface ClientCtx {

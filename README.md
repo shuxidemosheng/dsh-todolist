@@ -181,9 +181,9 @@ npm 渠道重跑[方式一](#install-npm)的命令（pnpm 会拉取最新发布�
 - **渲染安全**：浮窗全部走 React 文本节点（自动转义），任务内容不会被当作 HTML 执行
 - **参数过滤**：工具入参经 schema（enum + `additionalProperties: false`）与运行时校验双层过滤，只落白名单字段
 - **无 eval 产物**：构建管线内置 [`scripts/disable-eval.mjs`](scripts/disable-eval.mjs)，移除内联 Schemastery 字符串回调的动态执行点（本插件不使用该机制），产物中无任何 `new Function` / `eval`
-- **Mimosa 密封深度扫描**（0.8.0）：0 发现、0 依赖风险（静态分析；覆盖状态 `partial` / `inconclusive`，调用图部分为动态派发或超出分析规模，跨文件可达性可能不完整；完整报告不随仓库分发，以 scanId 与封印哈希为准）
-  - scanId：`scan-2026-11-18T07-46-42.300Z-4894d9616ad5`
-  - 封印：`sha256:5c9e0de5b69c3677b78cb6d3cbf0e4c40f0d69e5fae2e9133c36be38e7f73b31`
+- **Mimosa 密封深度扫描**（0.8.3）：0 发现、0 依赖风险（静态分析；覆盖状态 `partial` / `inconclusive`，调用图部分为动态派发或超出分析规模，跨文件可达性可能不完整；完整报告不随仓库分发，以 scanId 与封印哈希为准）
+  - scanId：`scan-2026-12-14T06-03-57.428Z-2b6c469d32f0`
+  - 封印：`sha256:10f5cfe5b6191e6e4ddd36759194a274ac5d6742cd9b7be8305640a81dd6c63f`
 
 ## 常见问题
 
@@ -199,13 +199,23 @@ dsh **0.2.1-rc.2 起**会在启动时检查插件的兼容性声明：优先读 
 0.2.2-rc.1 起，宿主把会话投影的 `wire.summary` 归一化为 `wire.summary !== false`（不写即 `true`），并要求共享同一投影 key 的多个注册方，其 `stateVersion` 与 `summary` 完全一致，否则 `register()` 直接抛错。官方 `tool-todo` 显式写 `summary: false`，而 0.7.4 及更早的本插件未声明该字段；两者在桌面端 agent preset 中共存时，后注册的那一方会抛错，而 preset 中任一 entry 激活失败都会让会话创建失败。
 
 - **升级到 0.7.5**：投影注册对齐 `summary: false`，`stateVersion` 保持 2，与官方定义一致
-- `engines.dsh: ">=0.2.0-rc.2 <0.3.0"` 已覆盖 0.2.2-rc.1，无需改兼容性声明或授予豁免
+- `engines.dsh: ">=0.2.0-rc.2 <0.4.0"`（0.8.3 起）覆盖 0.2.2-rc.1 与 0.3.0 的 rc 系列，无需改兼容性声明或授予豁免
+
+**升级到 dsh 0.3.0-rc.1 后插件显示「异常」？**
+
+0.3.0 有两处破坏性变更，0.8.2 及更早会踩到：
+
+1. **浮动面板挂载失败**：`createRoot` 自 React 18 起只由 `react-dom/client` 导出，0.3.0 换用标准 React 19 导出后，从 `react-dom` 主入口取到的是 `undefined`（报 `TypeError: (0, import_react_dom.createRoot) is not a function`）。
+2. **工具注册探测失败**：0.3.0 把工具系统改成 native/PTC root registry + 按 scope 分层。`ctx.tools.get()` 会解析 root，而 root 由另一个 entry 异步挂载；root 未就绪时抛 `TOOL_REGISTRY_UNAVAILABLE`。本插件用它做重名探测，早期版本未捕获该异常，导致 entry 激活失败。
+
+- **升级到 0.8.3**：导入改为 `react-dom/client`；名字探测包进 try/catch，异常按「未占用」处理；`engines.dsh` 上界放宽到 `<0.4.0`
+- 已安装 0.8.2 的请直接升到 0.8.3，两者都指向同一处 0.3.0 适配
 
 **安装 / 升级后版本没变（或装到旧版）？**
 
 dsh 内置 `minimumReleaseAge` 供应链策略：刚发布的版本要经过数天冷却期才会被"裸包名"解析安装（防供应链投毒），冷却期内会装到上一个"足够老"的版本，而插件页卡片显示的仍是 registry 最新版号。急着安装 / 升级请带版本号：
 
-- 插件页：粘贴 `@shuxidemosheng/dsh-todolist@<版本号>`（如 `@shuxidemosheng/dsh-todolist@0.8.1`）
+- 插件页：粘贴 `@shuxidemosheng/dsh-todolist@<版本号>`（如 `@shuxidemosheng/dsh-todolist@0.8.3`）
 - CLI：`dsh plugin --profile <profile名> add @shuxidemosheng/dsh-todolist@<版本号>`
 
 装完后**完全重启客户端**生效；可在 `~/.dsh/profiles/<profile>/node_modules/@shuxidemosheng/dsh-todolist/package.json` 里核对 `"version"`。

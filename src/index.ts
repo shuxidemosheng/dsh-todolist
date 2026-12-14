@@ -231,7 +231,20 @@ export function apply(ctx: Context, config: Config | undefined): void {
   // 确定性让位：目标工具名已被占用时不注册（记日志后静默返回，entry 仍算激活成功）。
   // 这避免了"谁先挂载谁赢"的注册竞态——在 agent preset 审计体系里，任何一条 entry
   // 激活失败都会让会话创建失败，所以输家必须优雅退出而不是抛错。
-  if (ctx.tools.get(toolName) !== undefined) {
+  //
+  // 探测本身必须容错：dsh 0.3.0 起 `ctx.tools.get()` 会解析 root tool registry
+  // （get → selectRoot → selectBaseRoot），而 root 由 `tool-registry-native` 这个
+  // 独立 entry 通过 setRoot() 挂载，两者的激活顺序没有保证。root 尚未挂载时
+  // get() 直接抛 TOOL_REGISTRY_UNAVAILABLE（"The selected tool registry is
+  // unavailable..."）。这只是一次"名字是否被占用"的探测，拿不到结果不应让整条
+  // entry 失败；真正的重名冲突会由下面的 register() 报错并落到它自己的 try/catch。
+  let nameTaken = false
+  try {
+    nameTaken = ctx.tools.get(toolName) !== undefined
+  } catch {
+    nameTaken = false
+  }
+  if (nameTaken) {
     ctx.logger.warn(
       `@shuxidemosheng/dsh-todolist: tool "${toolName}" is already registered by another plugin`
       + ' — standing by (set `toolName` in this bundle row\'s config to coexist)',
