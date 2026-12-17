@@ -336,6 +336,18 @@ const smallButtonStyle: CSSProperties = {
 }
 
 /**
+ * 让可见卡片退出 Electron 的原生窗口拖动区。
+ *
+ * Windows 桌面端在顶部标题栏铺了 `-webkit-app-region: drag`，Electron 按几何位置
+ * 收集该区域，不受浮层的 z-index / pointer-events 影响。卡片覆盖到标题栏时若不显式
+ * 声明 no-drag，pointerdown 会被原生窗口拖动吞掉，卡片自己的头部拖动处理器收不到事件。
+ *
+ * 只能标在实际卡片上：下面的浮窗宿主占满整个视口，若给宿主标 no-drag，会把整条
+ * 标题栏都排除出窗口拖动区，连面板外的空白处也无法再拖动窗口。
+ */
+const panelNoDragStyle = { WebkitAppRegion: 'no-drag' } as const
+
+/**
  * 隐形桥组件：订阅 'todos' 投影 → 写入模块级 store。
  * 渲染一个零尺寸标记（视觉上不可见，官方 TodoPanel 空清单时也返回 null，同机制），
  * 兼作浮窗的水平定位锚点。
@@ -752,6 +764,7 @@ function TodoOverlay(): ReactElement | null {
       borderRadius: 'var(--dsw-radius-lg, 16px)',
       color: 'var(--dsw-alias-label-primary, #e6e6e6)',
       pointerEvents: 'auto',
+      ...panelNoDragStyle,
       transition: 'width 240ms ease',
     }}>
       <TodoCard panelPos={effPos} />
@@ -766,7 +779,8 @@ function ensureOverlayRoot(): void {
   if (overlayMounted || typeof document === 'undefined') return
   const host = document.createElement('div')
   host.id = 'dsh-todo-plus-overlay'
-  // 容器不拦截任何事件；只有卡片本体（pointerEvents:auto）可交互
+  // 容器不拦截任何事件；只有卡片本体（pointerEvents:auto）可交互。
+  // 不要在这里加 no-drag：整屏宿主会挡住标题栏空白处的窗口拖动，见 panelNoDragStyle。
   host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:9999;'
   document.body.appendChild(host)
   createRoot(host).render(<TodoOverlay />)
