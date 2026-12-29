@@ -29,6 +29,7 @@ import type { CSSProperties, ReactElement, ReactNode, PointerEvent as ReactPoint
 // 这两个 module id，且该包 immediately 加载，因此这里必须走子路径。
 import { createRoot } from 'react-dom/client'
 import type { TodoItem } from './types.js'
+import { formatTodoChecklist } from './markdown.js'
 
 // —— 客户端 ctx 的最小本地类型 ——
 interface ClientCtx {
@@ -335,6 +336,51 @@ const smallButtonStyle: CSSProperties = {
   color: 'inherit', cursor: 'pointer', opacity: 0.8,
 }
 
+/** 复制反馈的展示时长（毫秒）：短暂提示后按钮恢复原文案，不阻塞面板交互。 */
+const COPY_FEEDBACK_MS = 1800
+type CopyFeedback = 'idle' | 'copied' | 'failed' | 'empty'
+
+/**
+ * 把文本写入系统剪贴板，任何失败都只返回 false，绝不抛错。
+ * 优先使用异步 Clipboard API；不可用或被拒绝时退回到临时 textarea +
+ * document.execCommand('copy')，并在 finally 中移除临时节点、恢复原焦点。
+ */
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined
+    if (clipboard !== undefined && typeof clipboard.writeText === 'function') {
+      await clipboard.writeText(text)
+      return true
+    }
+  } catch { /* Clipboard API 不可用/被拒绝：走下面的降级路径 */ }
+  try {
+    if (typeof document === 'undefined') return false
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.setAttribute('readonly', '')
+    textarea.setAttribute('aria-hidden', 'true')
+    textarea.style.position = 'fixed'
+    textarea.style.top = '0'
+    textarea.style.left = '-9999px'
+    textarea.style.opacity = '0'
+    const active = document.activeElement as HTMLElement | null
+    document.body.appendChild(textarea)
+    try {
+      textarea.focus()
+      textarea.select()
+      textarea.setSelectionRange(0, textarea.value.length)
+      return typeof document.execCommand === 'function' && document.execCommand('copy')
+    } finally {
+      textarea.remove()
+      if (active !== null) {
+        try { active.focus() } catch { /* 恢复焦点失败不影响复制结果 */ }
+      }
+    }
+  } catch {
+    return false
+  }
+}
+
 /**
  * 隐形桥组件：订阅 'todos' 投影 → 写入模块级 store。
  * 渲染一个零尺寸标记（视觉上不可见，官方 TodoPanel 空清单时也返回 null，同机制），
@@ -485,6 +531,50 @@ function TodoCard(props: { panelPos: { x: number; y: number } }): ReactElement {
   const completed = items.filter(t => t.status === 'completed').length
   const inProgress = items.filter(t => t.status === 'in_progress').length
 
+  // —— 复制清单（Markdown）：状态只影响按钮文案/颜色，短暂展示后自动恢复 ——
+  const [copyState, setCopyState] = useState<CopyFeedback>('idle')
+  const copyTimer = useRef<number | null>(null)
+  const copyAlive = useRef(true)
+  useEffect(() => {
+    copyAlive.current = true
+    return () => {
+      copyAlive.current = false
+      if (copyTimer.current !== null) {
+        window.clearTimeout(copyTimer.current)
+        copyTimer.current = null
+      }
+    }
+  }, [])
+  const flashCopyState = (next: Exclude<CopyFeedback, 'idle'>): void => {
+    if (!copyAlive.current) return
+    setCopyState(next)
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
+    copyTimer.current = window.setTimeout(() => {
+      copyTimer.current = null
+      if (copyAlive.current) setCopyState('idle')
+    }, COPY_FEEDBACK_MS)
+  }
+  const onCopyClick = (): void => {
+    const markdown = formatTodoChecklist(items)
+    if (markdown === null) {
+      flashCopyState('empty')
+      return
+    }
+    // copyTextToClipboard 内部已捕获全部异常；第二个回调再兜底，保证不产生 unhandled rejection。
+    void copyTextToClipboard(markdown).then(
+      ok => flashCopyState(ok ? 'copied' : 'failed'),
+      () => flashCopyState('failed'),
+    )
+  }
+  const copyLabel = copyState === 'copied' ? '已复制 ✓'
+    : copyState === 'failed' ? '复制失败'
+      : copyState === 'empty' ? '清单为空'
+        : '复制清单'
+  const copyTitle = copyState === 'copied' ? '已复制到剪贴板'
+    : copyState === 'failed' ? '复制失败，请手动选择清单文本复制'
+      : copyState === 'empty' ? '清单为空，暂无可复制内容'
+        : '复制当前清单为 Markdown'
+
   // —— 头部拖动（pointer capture，鼠标/触屏通吃）：按钮不参与，双击头部复位 ——
   const widthNow = collapsedNow ? PANEL_WIDTH_COLLAPSED : PANEL_WIDTH_EXPANDED
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null)
@@ -567,7 +657,7 @@ function TodoCard(props: { panelPos: { x: number; y: number } }): ReactElement {
       onDoubleClick={onHeaderDoubleClick}
       title="拖动移动面板；双击复位到默认位置"
       style={{
-        display: 'flex', alignItems: 'center', gap: 8,
+        display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', rowGap: 6,
         fontSize: 12, fontWeight: 600, opacity: 0.85, marginBottom: collapsedNow ? 0 : 10,
         cursor: 'grab', touchAction: 'none', userSelect: 'none',
       }}>
@@ -586,12 +676,28 @@ function TodoCard(props: { panelPos: { x: number; y: number } }): ReactElement {
         </span>
       )}
       <span style={{ flex: 1 }} />
-      <button type="button" onClick={() => setCollapsed(!collapsedNow)} title={collapsedNow ? '展开状态' : '收起为胶囊'} style={smallButtonStyle}>
-        {collapsedNow ? '展开状态' : '收起为胶囊'}
-      </button>
-      <button type="button" onClick={() => setPanelOpen(false)} title="关闭" aria-label="关闭任务清单面板" style={smallButtonStyle}>
-        ✕
-      </button>
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 'auto' }}>
+        {!collapsedNow && (
+          <button
+            type="button"
+            onClick={onCopyClick}
+            title={copyTitle}
+            aria-live="polite"
+            style={{
+              ...smallButtonStyle,
+              color: copyState === 'copied' ? '#3fb950' : copyState === 'failed' ? '#f85149' : 'inherit',
+            }}
+          >
+            {copyLabel}
+          </button>
+        )}
+        <button type="button" onClick={() => setCollapsed(!collapsedNow)} title={collapsedNow ? '展开状态' : '收起为胶囊'} style={smallButtonStyle}>
+          {collapsedNow ? '展开状态' : '收起为胶囊'}
+        </button>
+        <button type="button" onClick={() => setPanelOpen(false)} title="关闭" aria-label="关闭任务清单面板" style={smallButtonStyle}>
+          ✕
+        </button>
+      </span>
     </div>
   )
 
